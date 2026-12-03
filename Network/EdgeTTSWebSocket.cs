@@ -9,9 +9,6 @@ internal static class EdgeTTSWebSocket
     internal const string CHROMIUM_FULL_VERSION = "143.0.3650.75";
     internal const string SEC_MS_GEC_VERSION    = $"2-{CHROMIUM_FULL_VERSION}";
 
-    /// <summary>连接使用的代理，null 走系统默认</summary>
-    internal static IWebProxy? Proxy;
-
     internal static readonly string ChromiumMajorVersion = CHROMIUM_FULL_VERSION.Split('.')[0];
 
     internal static readonly string UserAgent =
@@ -23,13 +20,14 @@ internal static class EdgeTTSWebSocket
     private const string WSS_URL =
         $"wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken={SecMSGEC.TRUSTED_CLIENT_TOKEN}";
 
-    public static async Task<WebSocket> CreateWebSocketAsync
+    public static async Task<ClientWebSocket> CreateWebSocketAsync
     (
+        IWebProxy?        proxy,
         CancellationToken cancellationToken
     )
     {
-        var ws = SystemClientWebSocket.CreateClientWebSocket();
-        ConfigureWebSocket(ws);
+        var ws = new ClientWebSocket();
+        ConfigureWebSocket(ws, proxy);
         await ws.ConnectAsync(new($"{WSS_URL}&Sec-MS-GEC={SecMSGEC.Get()}&Sec-MS-GEC-Version={SEC_MS_GEC_VERSION}"), cancellationToken)
                 .ConfigureAwait(false);
         return ws;
@@ -37,18 +35,14 @@ internal static class EdgeTTSWebSocket
 
     private static void ConfigureWebSocket
     (
-        WebSocket ws
+        ClientWebSocket ws,
+        IWebProxy?      proxy
     )
     {
-        dynamic options = ws switch
-        {
-            ClientWebSocket clientWs                                => clientWs.Options,
-            System.Net.WebSockets.Managed.ClientWebSocket managedWs => managedWs.Options,
-            _                                                       => throw new ArgumentException("Unsupported WebSocket type")
-        };
+        var options = ws.Options;
 
-        if (Proxy is not null)
-            options.Proxy = Proxy;
+        if (proxy is not null)
+            options.Proxy = proxy;
 
         options.SetRequestHeader("Accept-Encoding",  "gzip, deflate, br");
         options.SetRequestHeader("Cache-Control",    "no-cache");
@@ -63,11 +57,4 @@ internal static class EdgeTTSWebSocket
         options.SetRequestHeader("Sec-Fetch-Mode",   "cors");
         options.SetRequestHeader("Sec-Fetch-Dest",   "empty");
     }
-
-    public static bool IsConnectionResetError
-    (
-        Exception? ex
-    ) =>
-        ex?.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset } ||
-        ex is SocketException { SocketErrorCode: SocketError.ConnectionReset };
 }

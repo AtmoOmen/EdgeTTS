@@ -9,24 +9,28 @@ internal static class VoiceCatalog
 {
     private const string VOICE_URL = "https://api.msedgeservices.com/tts/cognitiveservices/voices/list";
 
-    /// <summary>请求使用的代理，null 走系统默认</summary>
-    internal static IWebProxy? Proxy;
-
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient
+    (
+        IWebProxy? proxy
+    )
     {
         var handler = new HttpClientHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
         };
 
-        if (Proxy is not null)
-            handler.Proxy = Proxy;
+        if (proxy is not null)
+        {
+            handler.Proxy    = proxy;
+            handler.UseProxy = true;
+        }
 
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
     }
 
     public static async Task<VoiceInfo[]> FetchAsync
     (
+        IWebProxy?        proxy,
         CancellationToken cancellationToken
     )
     {
@@ -38,7 +42,7 @@ internal static class VoiceCatalog
         );
         ConfigureHeaders(request);
 
-        using var client   = CreateClient();
+        using var client = CreateClient(proxy);
         using var response = await client.SendAsync
                                          (
                                              request,

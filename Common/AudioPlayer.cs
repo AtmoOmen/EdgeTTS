@@ -4,12 +4,16 @@ namespace EdgeTTS.Common;
 
 public sealed class AudioPlayer : IDisposable, IAsyncDisposable
 {
-    private readonly AudioFileReader            audioFile;
-    private readonly TaskCompletionSource<bool> playbackStarted;
-    private readonly IWavePlayer                waveOut;
-    private          bool                       isDisposed;
+    private readonly AudioFileReader      audioFile;
+    private readonly IWavePlayer          waveOut;
+    private readonly TaskCompletionSource playbackStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private          int                  isDisposed;
 
-    public AudioPlayer(string filePath, int audioDeviceID = -1)
+    public AudioPlayer
+    (
+        string filePath,
+        int    audioDeviceID = -1
+    )
     {
         if (string.IsNullOrWhiteSpace(filePath))
             throw new ArgumentException("Path is null or empty", nameof(filePath));
@@ -27,7 +31,6 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
             }
             catch
             {
-                // 优先使用 DirectSound，如果不可用则回退到 WaveOut
                 try
                 {
                     waveOut = new DirectSoundOut();
@@ -40,7 +43,6 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
         }
         else
         {
-            // 优先使用 DirectSound，如果不可用则回退到 WaveOut
             try
             {
                 waveOut = new DirectSoundOut();
@@ -52,7 +54,6 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
         }
 
         waveOut.PlaybackStopped += WaveOut_PlaybackStopped;
-        playbackStarted         =  new TaskCompletionSource<bool>();
     }
 
     public bool IsPlaying => waveOut.PlaybackState == PlaybackState.Playing;
@@ -61,15 +62,16 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
 
     public TimeSpan Duration => audioFile.TotalTime;
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         Dispose();
-        await Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
     public void Dispose()
     {
-        if (isDisposed) return;
+        if (Interlocked.Exchange(ref isDisposed, 1) != 0)
+            return;
 
         try
         {
@@ -83,19 +85,23 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
         waveOut.PlaybackStopped -= WaveOut_PlaybackStopped;
         waveOut.Dispose();
         audioFile.Dispose();
-
-        isDisposed = true;
+        playbackStopped.TrySetResult();
     }
 
-    public event EventHandler<PlayStateChangedEventArgs>? PlayStateChanged;
+    private void WaveOut_PlaybackStopped
+    (
+        object?          sender,
+        StoppedEventArgs e
+    ) =>
+        playbackStopped.TrySetResult();
 
-    private void WaveOut_PlaybackStopped(object? sender, StoppedEventArgs e)
-    {
-        PlayStateChanged?.Invoke(this, new PlayStateChangedEventArgs(WMPPlayState.Stopped));
-        playbackStarted.TrySetResult(false);
-    }
-
-    public static async Task PlayAudioAsync(string filePath, int volume = 100, int audioDeviceID = -1, CancellationToken cancellationToken = default)
+    public static async Task PlayAudioAsync
+    (
+        string            filePath,
+        int               volume            = 100,
+        int               audioDeviceID     = -1,
+        CancellationToken cancellationToken = default
+    )
     {
         await using var player = new AudioPlayer(filePath, audioDeviceID);
         await player.PlayAsync(volume, cancellationToken).ConfigureAwait(false);
@@ -103,7 +109,8 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
 
     public void Stop()
     {
-        if (isDisposed) return;
+        if (Volatile.Read(ref isDisposed) != 0)
+            return;
 
         try
         {
@@ -115,20 +122,30 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
         }
     }
 
-    public Task PlayAsync(int volume = 100, CancellationToken cancellationToken = default)
+    public Task PlayAsync
+    (
+        int               volume            = 100,
+        CancellationToken cancellationToken = default
+    )
     {
         ThrowIfDisposed();
         SetVolume(volume);
         return PlayInternalAsync(cancellationToken);
     }
 
-    private void SetVolume(int volume)
+    private void SetVolume
+    (
+        int volume
+    )
     {
         var normalizedVolume = Math.Clamp(volume, 0, 100) / 100f;
         audioFile.Volume = normalizedVolume;
     }
 
-    private async Task PlayInternalAsync(CancellationToken cancellationToken)
+    private async Task PlayInternalAsync
+    (
+        CancellationToken cancellationToken
+    )
     {
         try
         {
@@ -136,12 +153,8 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
             waveOut.Init(audioFile);
             cancellationToken.ThrowIfCancellationRequested();
             waveOut.Play();
-            PlayStateChanged?.Invoke(this, new PlayStateChangedEventArgs(WMPPlayState.Playing));
-            playbackStarted.TrySetResult(true);
 
-            // 等待音频播放完成或取消
-            while (IsPlaying && !cancellationToken.IsCancellationRequested)
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            await playbackStopped.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -154,30 +167,5 @@ public sealed class AudioPlayer : IDisposable, IAsyncDisposable
     }
 
     private void ThrowIfDisposed() =>
-        ObjectDisposedException.ThrowIf(isDisposed, typeof(AudioPlayer));
-}
-
-public class PlayStateChangedEventArgs
-(
-    WMPPlayState playState
-) : EventArgs
-{
-    public WMPPlayState PlayState { get; } = playState;
-}
-
-public enum WMPPlayState
-{
-    Undefined     = 0,
-    Stopped       = 1,
-    Paused        = 2,
-    Playing       = 3,
-    ScanForward   = 4,
-    ScanBackward  = 5,
-    Buffering     = 6,
-    Waiting       = 7,
-    MediaEnded    = 8,
-    Transitioning = 9,
-    Ready         = 10,
-    Reconnecting  = 11,
-    Last          = 12
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref isDisposed) != 0, typeof(AudioPlayer));
 }

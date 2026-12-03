@@ -72,6 +72,17 @@ public class EdgeTTSSettings
         ["拾级迷宫"] = "十级迷宫"
     };
 
+    public EdgeTTSSettings Clone() =>
+        new()
+        {
+            DeviceID            = DeviceID,
+            Speed               = Speed,
+            Pitch               = Pitch,
+            Volume              = Volume,
+            Voice               = Voice,
+            PhonemeReplacements = new Dictionary<string, string>(PhonemeReplacements)
+        };
+
     public override string ToString() =>
         $"{nameof(Speed)}: {Speed}, {nameof(Pitch)}: {Pitch}, {nameof(Voice)}: {Voice}";
 }

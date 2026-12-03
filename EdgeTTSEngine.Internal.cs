@@ -13,9 +13,39 @@ namespace EdgeTTS;
 
 public sealed partial class EdgeTTSEngine
 {
-    private readonly ConcurrentDictionary<AudioPlayer, byte>     activePlayers = new();
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> cacheLocks    = new(StringComparer.OrdinalIgnoreCase);
-    private          CancellationTokenSource                     cancelSource  = new();
+    private readonly ConcurrentDictionary<AudioPlayer, byte> activePlayers = new();
+    private readonly SemaphoreSlim[]                         cacheLocks    = CreateCacheLocks();
+    private          CancellationTokenSource                 cancelSource  = new();
+
+    private const int CACHE_LOCK_STRIPES = 64;
+
+    private static SemaphoreSlim[] CreateCacheLocks()
+    {
+        var locks = new SemaphoreSlim[CACHE_LOCK_STRIPES];
+
+        for (var i = 0; i < locks.Length; i++)
+            locks[i] = new SemaphoreSlim(1, 1);
+
+        return locks;
+    }
+
+    private CancellationToken GetStopToken()
+    {
+        while (true)
+        {
+            var source = Volatile.Read(ref cancelSource);
+
+            try
+            {
+                return source.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                if (IsDisposed)
+                    throw new ObjectDisposedException(nameof(EdgeTTSEngine));
+            }
+        }
+    }
 
     private void Log
     (
@@ -44,7 +74,7 @@ public sealed partial class EdgeTTSEngine
         );
         var hash      = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cacheKey)));
         var cacheFile = Path.Combine(CacheFolder, $"{hash}.mp3");
-        var cacheLock = cacheLocks.GetOrAdd(cacheFile, static _ => new SemaphoreSlim(1, 1));
+        var cacheLock = cacheLocks[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(cacheFile) % CACHE_LOCK_STRIPES];
 
         await cacheLock.WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -132,7 +162,11 @@ public sealed partial class EdgeTTSEngine
         Exception? lastException = null;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(SynthesisTimeout);
+        var       timeout    = SynthesisTimeout;
+
+        if (timeout != Timeout.InfiniteTimeSpan)
+            timeoutCts.CancelAfter(timeout);
+
         var token = timeoutCts.Token;
 
         try
@@ -140,7 +174,7 @@ public sealed partial class EdgeTTSEngine
             for (var retry = 0; retry < 10; retry++)
                 try
                 {
-                    using var ws = await EdgeTTSWebSocket.CreateWebSocketAsync(token).ConfigureAwait(false);
+                    using var ws = await EdgeTTSWebSocket.CreateWebSocketAsync(Proxy, token).ConfigureAwait(false);
                     return await AzureWSSynthesiser.SynthesisAsync
                                                    (
                                                        ws,

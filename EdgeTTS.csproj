@@ -17,7 +17,6 @@
 
     <ItemGroup>
         <PackageReference Include="NAudio" Version="2.2.1"/>
-        <PackageReference Include="System.Net.WebSockets.Client.Managed" Version="1.0.22"/>
     </ItemGroup>
 
     <ItemGroup>

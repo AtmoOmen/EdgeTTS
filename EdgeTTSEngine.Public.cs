@@ -17,6 +17,7 @@ public sealed partial class EdgeTTSEngine
 
     private Dictionary<int, AudioDevice>?                        audioDevices;
     private Dictionary<string, Dictionary<string, VoiceInfo[]>>? voices;
+    private Dictionary<string, VoiceInfo>?                       voicesByShortName;
 
     /// <summary>
     ///     所有可用的声音列表, 在首次读取时会自动调用 <see cref="ReloadVoicesData" /> 方法填充数据并缓存, 需要刷新数据请调用 <see cref="ReloadVoicesData" />
@@ -61,6 +62,15 @@ public sealed partial class EdgeTTSEngine
         return [.. candidates];
     }
 
+    public VoiceInfo? GetVoice
+    (
+        string shortName
+    )
+    {
+        _ = Voices;
+        return voicesByShortName?.GetValueOrDefault(shortName);
+    }
+
     /// <summary>
     ///     所有可用的音频设备列表, 在首次读取时会自动调用 <see cref="ReloadAudioDevicesData" /> 方法填充数据并缓存, 需要刷新数据请调用
     ///     <see cref="ReloadAudioDevicesData" />
@@ -88,7 +98,7 @@ public sealed partial class EdgeTTSEngine
     )
     {
         ThrowIfDisposed();
-        var token = cancelSource.Token;
+        var token = GetStopToken();
         _ = RunDetachedAsync(() => SpeakAsync(text, settings, token));
     }
 
@@ -121,7 +131,7 @@ public sealed partial class EdgeTTSEngine
     )
     {
         ThrowIfDisposed();
-        var token = cancelSource.Token;
+        var token = GetStopToken();
         await SpeakAsync(text, settings, token).ConfigureAwait(false);
     }
 
@@ -152,7 +162,7 @@ public sealed partial class EdgeTTSEngine
     {
         ThrowIfDisposed();
         ValidateSettings(settings);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancelSource.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(GetStopToken(), cancellationToken);
         var       audioFile = await GetOrCreateAudioFileAsync(text, settings, linkedCts.Token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(audioFile)) return;
 
@@ -181,7 +191,7 @@ public sealed partial class EdgeTTSEngine
         ValidateSettings(settings);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
 
-        using var linkedCts     = CancellationTokenSource.CreateLinkedTokenSource(cancelSource.Token, cancellationToken);
+        using var linkedCts     = CancellationTokenSource.CreateLinkedTokenSource(GetStopToken(), cancellationToken);
         var       sanitizedText = SanitizeString(text, settings);
         return await SynthesizeWithRetryAsync(settings, sanitizedText, linkedCts.Token).ConfigureAwait(false);
     }
@@ -214,7 +224,7 @@ public sealed partial class EdgeTTSEngine
     )
     {
         ThrowIfDisposed();
-        var token = cancelSource.Token;
+        var token = GetStopToken();
         _ = RunDetachedAsync(() => SynthesizeAsync(text, settings, token));
     }
 
@@ -282,7 +292,7 @@ public sealed partial class EdgeTTSEngine
     {
         ThrowIfDisposed();
         ValidateSettings(settings);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancelSource.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(GetStopToken(), cancellationToken);
         var       audioFile = await GetOrCreateAudioFileAsync(text, settings, linkedCts.Token).ConfigureAwait(false);
         return audioFile;
     }
@@ -303,7 +313,7 @@ public sealed partial class EdgeTTSEngine
     )
     {
         ThrowIfDisposed();
-        var token = cancelSource.Token;
+        var token = GetStopToken();
         _ = RunDetachedAsync(() => SynthesizeAsync(texts, settings, maxConcurrency, progressCallback, token));
     }
 
@@ -382,7 +392,7 @@ public sealed partial class EdgeTTSEngine
         var totalStopwatch = new Stopwatch();
         totalStopwatch.Start();
 
-        var       stopToken = cancelSource.Token;
+        var       stopToken = GetStopToken();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopToken);
 
         var parallelOptions = new ParallelOptions
@@ -513,14 +523,22 @@ public sealed partial class EdgeTTSEngine
             if (voiceData == null)
                 throw new InvalidOperationException("无法解析语音配置文件");
 
-            return voices = voiceData.OrderByDescending(GetVoiceSortPriority)
-                                     .GroupBy(x => x.LocaleInfo.DisplayName)
-                                     .ToDictionary
-                                     (
-                                         x => x.Key,
-                                         x => x.GroupBy(d => d.Gender)
-                                               .ToDictionary(d => d.Key, d => d.ToArray())
-                                     );
+            var grouped = voiceData.OrderByDescending(GetVoiceSortPriority)
+                                   .GroupBy(x => x.LocaleInfo.DisplayName)
+                                   .ToDictionary
+                                   (
+                                       x => x.Key,
+                                       x => x.GroupBy(d => d.Gender)
+                                             .ToDictionary(d => d.Key, d => d.ToArray())
+                                   );
+
+            var indexed = new Dictionary<string, VoiceInfo>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var voice in voiceData)
+                indexed.TryAdd(voice.ShortName, voice);
+
+            voicesByShortName = indexed;
+            return voices = grouped;
         }
         catch (Exception ex)
         {
@@ -563,7 +581,7 @@ public sealed partial class EdgeTTSEngine
     {
         ThrowIfDisposed();
 
-        var voiceData = await VoiceCatalog.FetchAsync(cancellationToken).ConfigureAwait(false);
+        var voiceData = await VoiceCatalog.FetchAsync(Proxy, cancellationToken).ConfigureAwait(false);
         if (voiceData.Length == 0)
             throw new InvalidOperationException("获取到的语音列表为空");
 
